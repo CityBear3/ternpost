@@ -54,19 +54,20 @@
 
 ### System context
 
-```text
-┌──────────────────────┐          public gRPC          ┌─────────────────────────┐
-│ Existing systems     │ ────────────────────────────> │ Notify System           │
-│ client_id A / B / ...│ <──── notification status ─── │ self-hosted OSS service │
-└──────────────────────┘                                └────────────┬────────────┘
-                                                                     │
-                                  ┌──────────────────────────────────┼──────────────┐
-                                  │                                  │              │
-                                  v                                  v              v
-                          ┌──────────────┐                   ┌──────────────┐  ┌─────────────┐
-                          │ Webhook      │                   │ Operator     │  │ Future      │
-                          │ Receiver     │                   │ Webhook      │  │ Providers   │
-                          └──────────────┘                   └──────────────┘  └─────────────┘
+```mermaid
+C4Context
+    title Notify System - System Context
+
+    System_Ext(client, "Existing Systems", "client_id A / B / ...")
+    System(notify, "Notify System", "Self-hosted OSS notification service")
+    System_Ext(receiver, "Webhook Receiver", "Processes delivered notifications")
+    System_Ext(operator, "Operator Webhook", "Receives final-failure notifications")
+    System_Ext(providers, "Future Providers", "Future channel delivery destinations")
+
+    Rel(client, notify, "Sends notifications, manages configuration, and queries status", "gRPC")
+    Rel(notify, receiver, "Delivers notifications", "HTTPS")
+    Rel(notify, operator, "Reports final failures", "HTTPS")
+    Rel(notify, providers, "Delivers through future adapters")
 ```
 
 Operator Webhookは最終失敗を運用コンソールなどへ通知するためのAdapterである。採用者のAPIサーバーがRabbitMQを直接読み、分散トランザクションの結果を確認する設計ではない。通常の利用側は`GetNotificationStatus`でProjectionを照会する。
@@ -75,36 +76,49 @@ Operator Webhookは最終失敗を運用コンソールなどへ通知するた�
 
 一つのRustコードベースとコンテナイメージから、役割ごとにプロセスを起動する。役割を分けるのは独立スケールと障害分離を可能にするためであり、プロトタイプで別リポジトリや別バイナリへ分割することを意味しない。
 
-```text
-                                     ┌──────────────────┐
-                                     │ PostgreSQL       │
-                                     │ recipient/config │
-                                     └────────▲─────────┘
-                                              │
-┌──────────┐  gRPC  ┌──────────────┐          │
-│ Client   │ ─────> │ API          │ ─────────┤
-└──────────┘        └──────┬───────┘          │
-                            │                  │
-                      ┌─────▼─────┐      ┌─────▼──────────┐
-                      │ Redis     │      │ ScyllaDB       │
-                      │ idem guard│      │ events/payload │
-                      └───────────┘      └─────┬──────────┘
-                                               │ CDC
-                                    ┌──────────▼─────────┐
-                                    │ CDC Dispatcher /  │
-                                    │ Reconciler        │
-                                    └──────────┬─────────┘
-                                               │ publisher confirm
-                                         ┌─────▼──────┐
-                                         │ RabbitMQ   │
-                                         └──┬──────┬──┘
-                                            │      │
-                             ┌──────────────▼┐    ┌▼─────────────────┐
-                             │ Webhook Worker│    │ Result Consumers │
-                             └───────┬───────┘    │ status / failure │
-                                     │            └──────────────────┘
-                                     v
-                              Local Receivers
+```mermaid
+C4Container
+    title Notify System - Local Docker Compose Deployment
+
+    System_Ext(client, "Client", "Existing system")
+    System_Ext(receiver, "Local Webhook Receiver", "Test delivery destination")
+    System_Ext(operator, "Local Operator Webhook Receiver", "Test operations destination")
+
+    Container_Boundary(notify, "Notify System") {
+        Container(api, "API", "Rust / gRPC", "Authenticates, validates, and accepts commands")
+        Container(cdc, "CDC Dispatcher", "Rust", "Propagates new events with low latency")
+        Container(reconciler, "Reconciler", "Rust", "Repairs missed propagation")
+        Container(worker, "Webhook Worker", "Rust", "Prepares and delivers webhooks")
+        Container(retry, "Retry Scheduler", "Rust", "Enqueues due logical retries")
+        Container(result_dispatcher, "Result Event Dispatcher", "Rust", "Publishes state and terminal results")
+        Container(status_projector, "Status Projector", "Rust", "Builds the query projection")
+        Container(failure_notifier, "Failure Notifier", "Rust", "Reports final failures")
+
+        ContainerDb(postgres, "PostgreSQL", "Recipient and configuration data")
+        ContainerDb(redis, "Redis", "24-hour idempotency guard")
+        ContainerDb(scylla, "ScyllaDB", "Events and payloads")
+        ContainerQueue(rabbit, "RabbitMQ", "Dispatch, status, and result queues")
+    }
+
+    Rel(client, api, "Calls", "gRPC")
+    Rel(api, postgres, "Reads and writes recipient/configuration data")
+    Rel(api, redis, "Reserves and resolves idempotency keys")
+    Rel(api, scylla, "Persists payloads and accepted events")
+    Rel(scylla, cdc, "Emits changes", "CDC")
+    Rel(cdc, rabbit, "Publishes and waits for confirm", "AMQP")
+    Rel(reconciler, scylla, "Scans for missing propagation")
+    Rel(reconciler, rabbit, "Republishes and waits for confirm", "AMQP")
+    Rel(rabbit, worker, "Delivers dispatch work", "AMQP")
+    Rel(worker, postgres, "Resolves recipient and configuration")
+    Rel(worker, scylla, "Appends delivery events")
+    Rel(worker, receiver, "Delivers", "HTTP")
+    Rel(retry, scylla, "Finds and records due retries")
+    Rel(retry, rabbit, "Publishes and waits for confirm", "AMQP")
+    Rel(scylla, result_dispatcher, "Supplies state changes", "CDC + reconciliation")
+    Rel(result_dispatcher, rabbit, "Publishes status and terminal results", "AMQP")
+    Rel(rabbit, status_projector, "Delivers state changes", "AMQP")
+    Rel(rabbit, failure_notifier, "Delivers final failures", "AMQP")
+    Rel(failure_notifier, operator, "Reports final failures", "HTTP")
 ```
 
 ローカル構成には、API、CDC Dispatcher、Webhook Worker、Retry Scheduler、Reconciler、Result Event Dispatcher、Status Projector、Failure Notifier、テスト用Webhook Receiver、テスト用Operator Webhook Receiver、PostgreSQL、Redis、ScyllaDB、RabbitMQを含める。
@@ -158,51 +172,107 @@ schemaをdecodeできないmessage、未対応version、回復不能な内部inv
 
 ### Command data flow
 
-```text
-1. Client
-   │ SendNotification(idempotency_key, recipient_id, category, template, channels)
-   v
-2. API / Auth interceptor
-   │ authenticated client_id + scopes
-   v
-3. Redis idempotency guard
-   │ reserve or return prior outcome
-   v
-4. Scylla Payload Store
-   │ put intent variables and return intent_payload_ref
-   v
-5. Scylla Event Store
-   │ append NotificationAccepted (durable acceptance point)
-   v
-6. CDC Dispatcher ── publisher confirm ──> RabbitMQ dispatch queue
-   │                                            │
-   │ CDC gap                                    v
-   └── Reconciler repairs ───────────────> Webhook Worker
-                                                │
-                         PostgreSQL resolve <───┤ recipient/contact/preference/template
-                                                │
-                         Scylla append <────────┤ DeliveryPrepared
-                                                │
-                                                v
-                                         Webhook Receiver
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client
+    participant API as API / Auth Interceptor
+    participant Redis as Redis Idempotency Guard
+    participant Payload as Scylla Payload Store
+    participant Events as Scylla Event Store
+    participant CDC as CDC Dispatcher
+    participant Reconciler
+    participant Queue as RabbitMQ Dispatch Queue
+    participant Worker as Webhook Worker
+    participant Config as PostgreSQL
+    participant Receiver as Webhook Receiver
+
+    Client->>API: SendNotification(idempotency_key, recipient_id, category, template, channels)
+    API->>Redis: Reserve key with request fingerprint
+    alt Same key and same payload
+        Redis-->>API: Return prior outcome
+        API-->>Client: Return prior response
+    else Same key and different payload
+        Redis-->>API: Fingerprint conflict
+        API-->>Client: FAILED_PRECONDITION / IDEMPOTENCY_KEY_REUSED
+    else New key
+        Redis-->>API: Reservation acquired
+        API->>Payload: Store intent variables
+        Payload-->>API: intent_payload_ref
+        API->>Events: Append NotificationAccepted
+        Events-->>API: Durable acceptance
+        API->>Redis: Commit notification_id and accepted outcome
+        Redis-->>API: Commit completed
+        API-->>Client: Notification accepted
+        alt Low-latency CDC path
+            Events-->>CDC: New accepted event
+            CDC->>Queue: Publish dispatch work
+            Queue-->>CDC: Publisher confirm
+        else CDC gap recovery
+            Reconciler->>Events: Scan for unpropagated accepted events
+            Events-->>Reconciler: Missing work
+            Reconciler->>Queue: Republish dispatch work
+            Queue-->>Reconciler: Publisher confirm
+        end
+        Queue->>Worker: Deliver dispatch work
+        Worker->>Config: Resolve recipient, contact, preference, and template
+        Config-->>Worker: Current configuration
+        Worker->>Events: Append DeliveryPrepared
+        Worker->>Receiver: Deliver immutable prepared payload
+    end
 ```
 
 APIが成功を返す条件は、Intent Payloadと、それを参照する`NotificationAccepted`が永続化されたことである。RabbitMQへの投入完了は成功応答の条件にしない。CDC DispatcherまたはReconcilerが、受付済みイベントを非同期にキューへ伝播する。
 
 ### Recipient and configuration model
 
-```text
-AuthenticatedClient (client_id)
-       │
-       │ owns external reference
-       v
-Recipient (recipient_id, etag, roles, deleted_at)
-       │
-       ├── Contact (channel, endpoint, version, etag)
-       └── Preference (category, channel, allowed, etag)
+```mermaid
+erDiagram
+    AUTHENTICATED_CLIENT ||--o{ RECIPIENT : owns
+    AUTHENTICATED_CLIENT ||--o{ TEMPLATE : owns
+    RECIPIENT ||--o{ CONTACT : has
+    RECIPIENT ||--o{ PREFERENCE : defines
+    TEMPLATE ||--|{ TEMPLATE_VERSION : versions
 
-Template (template_id)
-       └── TemplateVersion (immutable version, body/schema)
+    AUTHENTICATED_CLIENT {
+        string client_id PK
+    }
+    RECIPIENT {
+        string recipient_id PK
+        string client_id FK
+        string external_recipient_id
+        string etag
+        string roles
+        timestamp deleted_at
+    }
+    CONTACT {
+        string contact_id PK
+        string recipient_id FK
+        string channel
+        string endpoint
+        int version
+        string etag
+        timestamp revoked_at
+    }
+    PREFERENCE {
+        string recipient_id FK
+        string category
+        string channel
+        boolean allowed
+        string etag
+    }
+    TEMPLATE {
+        string template_id PK
+        int current_version
+        string etag
+    }
+    TEMPLATE_VERSION {
+        string template_id FK
+        int version
+        string body
+        string variable_schema
+        timestamp created_at
+    }
 ```
 
 - `recipient_id`は基盤が生成する不透明なIDであり、採用者は形式や並び順へ依存してはならない。
@@ -220,25 +290,19 @@ API受付時には、Recipient参照、カテゴリ、Template参照、対象チ
 
 各外部試行の直前には、最新のopt-outとContact失効状態だけを再確認する。通常通知がopt-outされた場合、またはContactが失効した場合は`SUPPRESSED`へ遷移する。`mandatory=true`は`notifications.send.mandatory` scopeを持つクライアントだけが指定でき、opt-outを貫通する。
 
-```text
-NotificationAccepted
-        │
-        v
-resolve current configuration
-        │
-        ├── disallowed ─────────────────────────> SUPPRESSED
-        │
-        v
-persist DeliveryPrepared before external call
-        │
-        v
-deliver ── retryable failure ──> RETRY_SCHEDULED
-                                      │
-                        recheck eligibility only
-                                      │
-                         ┌────────────┴────────────┐
-                         v                         v
-                 same prepared payload        SUPPRESSED
+```mermaid
+flowchart TD
+    accepted["NotificationAccepted"] --> resolve["Resolve current configuration"]
+    resolve --> allowed{"Delivery allowed?"}
+    allowed -- No --> suppressed["SUPPRESSED"]
+    allowed -- Yes --> prepared["Persist DeliveryPrepared<br/>before external call"]
+    prepared --> deliver["Deliver prepared payload"]
+    deliver -- Retryable failure --> retry["RETRY_SCHEDULED"]
+    retry --> recheck["Recheck eligibility only"]
+    recheck --> eligible{"Still eligible?"}
+    eligible -- No --> suppressed
+    eligible -- Yes --> same["Reuse the same prepared payload"]
+    same --> deliver
 ```
 
 ### Event model and state machine
@@ -259,20 +323,24 @@ deliver ── retryable failure ──> RETRY_SCHEDULED
 
 一つのNotificationはチャネルごとに独立したDeliveryを持つ。プロトタイプで実際に生成されるのはWebhook Deliveryだけだが、状態モデルは他チャネルでも共通である。
 
-```text
-PENDING
-   │ dispatch confirmed
-   v
-QUEUED ── worker starts ──> PROCESSING
-                                │
-             ┌──────────────────┼──────────────────┐
-             │                  │                  │
-             v                  v                  v
-         SUCCEEDED       RETRY_SCHEDULED      FAILED_FINAL
-                              │
-                              └── due + confirm ──> QUEUED
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> QUEUED: dispatch confirmed
+    QUEUED --> PROCESSING: worker starts
+    PROCESSING --> SUCCEEDED: delivery succeeds
+    PROCESSING --> RETRY_SCHEDULED: retryable failure
+    PROCESSING --> FAILED_FINAL: non-retryable or retry limit reached
+    RETRY_SCHEDULED --> QUEUED: due and publish confirmed
 
-Any non-terminal state ── policy/contact rejection ──> SUPPRESSED
+    PENDING --> SUPPRESSED: policy or contact rejection
+    QUEUED --> SUPPRESSED: policy or contact rejection
+    PROCESSING --> SUPPRESSED: policy or contact rejection before send
+    RETRY_SCHEDULED --> SUPPRESSED: policy or contact rejection
+
+    SUCCEEDED --> [*]
+    FAILED_FINAL --> [*]
+    SUPPRESSED --> [*]
 ```
 
 `SUCCEEDED`はChannel Adapterが成功と判定した状態である。WebhookではHTTP 2xxを意味するが、受信後の業務処理完了までは保証しない。プロバイダ固有の到達情報は共通状態へ混ぜず、`provider_status`として別に保持する。
@@ -379,30 +447,21 @@ Webhook Receiverは`delivery_id`を基盤の最大再配送期間以上保持し
 
 ### Result event flow
 
-```text
-Any delivery state change
-  │ append domain event
-  v
-Scylla Event Store (SoR)
-  │ CDC + Reconciler
-  v
-Result Event Dispatcher
-  ├── all state changes ──────────────> Status Projector Queue
-  │                                         │
-  │                                         v
-  │                                  Current Status Projection
-  │                                         │
-  │                                         v
-  │                                  GetNotificationStatus
-  │
-  └── terminal DeliveryResultEvent ──> internal RabbitMQ Result Exchange
-                                             │
-                                             ├── Failure Notifier Queue
-                                             │       │ only FAILED_FINAL
-                                             │       v
-                                             │   Operator Webhook
-                                             │
-                                             └── future result consumers
+```mermaid
+flowchart TD
+    change["Any delivery state change"] -->|Append domain event| store["Scylla Event Store<br/>(Source of Record)"]
+    store -->|CDC + Reconciler| dispatcher["Result Event Dispatcher"]
+
+    dispatcher -->|All state changes| statusQueue["Status Projector Queue"]
+    statusQueue --> projector["Status Projector"]
+    projector --> projection["Current Status Projection"]
+    projection --> statusApi["GetNotificationStatus"]
+
+    dispatcher -->|Terminal DeliveryResultEvent| resultExchange["Internal RabbitMQ Result Exchange"]
+    resultExchange --> failureQueue["Failure Notifier Queue"]
+    failureQueue --> notifier["Failure Notifier"]
+    notifier -->|FAILED_FINAL only| operator["Operator Webhook"]
+    resultExchange --> future["Future result consumers"]
 ```
 
 Status Projectorは全状態変更イベントを`event_id`で冪等適用する。終端時に発行される`DeliveryResultEvent`は少なくとも次を含む。
