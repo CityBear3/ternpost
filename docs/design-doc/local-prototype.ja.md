@@ -64,10 +64,12 @@ C4Context
     System_Ext(operator, "Operator Webhook", "Receives final-failure notifications")
     System_Ext(providers, "Future Providers", "Future channel delivery destinations")
 
-    Rel(client, notify, "Sends notifications, manages configuration, and queries status", "gRPC")
-    Rel(notify, receiver, "Delivers notifications", "HTTPS")
+    Rel(client, notify, "Uses", "gRPC")
+    Rel(notify, receiver, "Delivers", "HTTPS")
     Rel(notify, operator, "Reports final failures", "HTTPS")
-    Rel(notify, providers, "Delivers through future adapters")
+    Rel(notify, providers, "Supports through future adapters")
+
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
 Operator Webhookは最終失敗を運用コンソールなどへ通知するためのAdapterである。採用者のAPIサーバーがRabbitMQを直接読み、分散トランザクションの結果を確認する設計ではない。通常の利用側は`GetNotificationStatus`でProjectionを照会する。
@@ -77,48 +79,70 @@ Operator Webhookは最終失敗を運用コンソールなどへ通知するた�
 一つのRustコードベースとコンテナイメージから、役割ごとにプロセスを起動する。役割を分けるのは独立スケールと障害分離を可能にするためであり、プロトタイプで別リポジトリや別バイナリへ分割することを意味しない。
 
 ```mermaid
-C4Container
-    title Notify System - Local Docker Compose Deployment
+flowchart TB
+    client["Client"]
+    receiver["Local Webhook Receiver"]
+    operator["Local Operator Webhook Receiver"]
 
-    System_Ext(client, "Client", "Existing system")
-    System_Ext(receiver, "Local Webhook Receiver", "Test delivery destination")
-    System_Ext(operator, "Local Operator Webhook Receiver", "Test operations destination")
+    subgraph notify["Notify System - Docker Compose"]
+        direction TB
 
-    Container_Boundary(notify, "Notify System") {
-        Container(api, "API", "Rust / gRPC", "Authenticates, validates, and accepts commands")
-        Container(cdc, "CDC Dispatcher", "Rust", "Propagates new events with low latency")
-        Container(reconciler, "Reconciler", "Rust", "Repairs missed propagation")
-        Container(worker, "Webhook Worker", "Rust", "Prepares and delivers webhooks")
-        Container(retry, "Retry Scheduler", "Rust", "Enqueues due logical retries")
-        Container(result_dispatcher, "Result Event Dispatcher", "Rust", "Publishes state and terminal results")
-        Container(status_projector, "Status Projector", "Rust", "Builds the query projection")
-        Container(failure_notifier, "Failure Notifier", "Rust", "Reports final failures")
+        subgraph ingress["Ingress and configuration"]
+            direction LR
+            api["API"]
+            redis[("Redis<br/>Idempotency")]
+            postgres[("PostgreSQL<br/>Recipient / configuration")]
+        end
 
-        ContainerDb(postgres, "PostgreSQL", "Recipient and configuration data")
-        ContainerDb(redis, "Redis", "24-hour idempotency guard")
-        ContainerDb(scylla, "ScyllaDB", "Events and payloads")
-        ContainerQueue(rabbit, "RabbitMQ", "Dispatch, status, and result queues")
-    }
+        scylla[("ScyllaDB<br/>Events / payloads")]
 
-    Rel(client, api, "Calls", "gRPC")
-    Rel(api, postgres, "Reads and writes recipient/configuration data")
-    Rel(api, redis, "Reserves and resolves idempotency keys")
-    Rel(api, scylla, "Persists payloads and accepted events")
-    Rel(scylla, cdc, "Emits changes", "CDC")
-    Rel(cdc, rabbit, "Publishes and waits for confirm", "AMQP")
-    Rel(reconciler, scylla, "Scans for missing propagation")
-    Rel(reconciler, rabbit, "Republishes and waits for confirm", "AMQP")
-    Rel(rabbit, worker, "Delivers dispatch work", "AMQP")
-    Rel(worker, postgres, "Resolves recipient and configuration")
-    Rel(worker, scylla, "Appends delivery events")
-    Rel(worker, receiver, "Delivers", "HTTP")
-    Rel(retry, scylla, "Finds and records due retries")
-    Rel(retry, rabbit, "Publishes and waits for confirm", "AMQP")
-    Rel(scylla, result_dispatcher, "Supplies state changes", "CDC + reconciliation")
-    Rel(result_dispatcher, rabbit, "Publishes status and terminal results", "AMQP")
-    Rel(rabbit, status_projector, "Delivers state changes", "AMQP")
-    Rel(rabbit, failure_notifier, "Delivers final failures", "AMQP")
-    Rel(failure_notifier, operator, "Reports final failures", "HTTP")
+        subgraph propagation["Event propagation and scheduling"]
+            direction LR
+            cdc["CDC Dispatcher"]
+            reconciler["Reconciler"]
+            retry["Retry Scheduler"]
+            resultDispatcher["Result Event Dispatcher"]
+        end
+
+        subgraph queues["RabbitMQ logical queues"]
+            direction LR
+            dispatchQueue["Dispatch Queue"]
+            statusQueue["Status Queue"]
+            resultExchange["Result Exchange"]
+        end
+
+        subgraph consumers["Delivery and result consumers"]
+            direction LR
+            worker["Webhook Worker"]
+            statusProjector["Status Projector"]
+            failureNotifier["Failure Notifier"]
+        end
+    end
+
+    client -->|gRPC| api
+    api --> redis
+    api --> postgres
+    api -->|Append accepted event| scylla
+
+    scylla -->|CDC| cdc
+    reconciler -. Repair scan .-> scylla
+    scylla -->|Due retries| retry
+    scylla -->|CDC + reconciliation| resultDispatcher
+
+    cdc --> dispatchQueue
+    reconciler --> dispatchQueue
+    retry --> dispatchQueue
+    dispatchQueue --> worker
+
+    resultDispatcher --> statusQueue
+    resultDispatcher --> resultExchange
+    statusQueue --> statusProjector
+    resultExchange --> failureNotifier
+
+    worker -. Resolve configuration .-> postgres
+    worker -->|Append delivery events| scylla
+    worker -->|HTTP| receiver
+    failureNotifier -->|HTTP| operator
 ```
 
 ローカル構成には、API、CDC Dispatcher、Webhook Worker、Retry Scheduler、Reconciler、Result Event Dispatcher、Status Projector、Failure Notifier、テスト用Webhook Receiver、テスト用Operator Webhook Receiver、PostgreSQL、Redis、ScyllaDB、RabbitMQを含める。
