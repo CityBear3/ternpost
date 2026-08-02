@@ -447,6 +447,45 @@ attempt 5: 0..8s
 | HTTP 408, 425, 429 | missing or invalid Contact |
 | HTTP 5xx | HTTP 4xx other than 408, 425, 429 |
 
+#### Success commit and ambiguous outcomes
+
+Provider acknowledgementとQueue acknowledgementを区別する。Provider acknowledgementはChannel Adapterがリクエストの受理を観測したことを意味し、端末表示や配送先での後続業務の完了を保証しない。`SUCCEEDED`はこのChannel Adapterの成功判定を表し、より詳細な到達情報は`provider_status`として扱う。
+
+Workerは外部送信前に`DeliveryAttemptStarted`をEvent Storeへ追記し、永続化を確認する。Channel Adapterが成功を返した場合、Workerは`DeliverySucceeded`を追記して永続化を確認した後に限り、現在のQueue messageをACKする。Queue ACKを結果Eventの永続化より先に行ってはならない。
+
+```mermaid
+sequenceDiagram
+    participant Queue as Dispatch Queue
+    participant Worker
+    participant Store as Event Store
+    participant Provider
+
+    Queue->>Worker: Dispatch attempt
+    Worker->>Store: Append DeliveryAttemptStarted
+    Store-->>Worker: Durable
+    Worker->>Provider: Send prepared payload
+    Provider-->>Worker: Provider acknowledgement
+    Note over Worker,Store: Crash before outcome Event leaves an ambiguous outcome
+    Worker->>Store: Append DeliverySucceeded
+    Store-->>Worker: Durable
+    Note over Worker,Queue: Crash here causes redelivery without another provider call
+    Worker->>Queue: ACK
+```
+
+`DeliverySucceeded`追記後・Queue ACK前にクラッシュした場合、同じ`attempt_id`がtransport redeliveryされる。WorkerはDeliveryが既に終端状態であることを確認し、外部送信を繰り返さずQueue messageをACKする。
+
+外部送信を開始した後、Provider受理の有無を耐久的に確定できない試行をambiguous outcomeとする。Provider呼び出し中のクラッシュではEvent Storeに`DeliveryAttemptStarted`までしか残らず、timeoutや応答喪失では`DeliveryRetryScheduled`が残ってもProviderが処理した可能性がある。いずれの場合も基盤だけでは、未送信、未受理、受理済みを区別できない。
+
+Webhook Adapterは同じ`delivery_id`、fingerprint、Prepared Payloadを再送し、Receiverの冪等性によって副作用を一回へ収束させる。将来のProvider固有Adapterは、曖昧な結果を次のどの能力で回復するかをチャネル契約として明示する。
+
+- 安定したProvider冪等キーを使って同じDeliveryを再送する。
+- 安定したclient referenceでProviderの受理結果を照会してから、成功確定または再送を行う。
+- どちらも提供されない場合、重複の可能性を受け入れて配送を優先するか、自動再送を停止して重複回避を優先するかを選ぶ。
+
+本プロトタイプは冪等なWebhook Receiverだけを実装するため、ambiguous outcomeでは再送を選び、共通状態へ`OUTCOME_UNKNOWN`を追加しない。Push、Email、SMSなどのProvider別保証と、結果不明状態が必要かどうかは各Adapterの設計時に決定する。
+
+#### Failure commit and retry scheduling
+
 Workerは業務失敗時、先に`DeliveryRetryScheduled`をEvent Storeへ追記し、その後に現在のRabbitMQ messageをACKする。追記前に落ちれば同じ`attempt_id`がtransport redeliveryされる。追記後・ACK前に落ちても、Workerは既存状態を認識してプロバイダへ再送せずACKする。
 
 Schedulerは期限到来レコードを見つけ、新しい`attempt_id`をpublishし、publisher confirmを受けてから`DeliveryRetryEnqueued`を追記する。publish後・イベント追記前に落ちた場合は同じ`attempt_id`を再publishでき、Workerが重複排除する。
@@ -892,6 +931,8 @@ google.rpc.Status {
 | Rabbit publish confirmed, checkpoint not written | duplicate message | Worker dedup by `attempt_id` |
 | Worker crashes before external call | message redelivery | same attempt resumes |
 | Receiver processes but response is lost | outcome ambiguous | same `delivery_id` retry; Receiver dedup |
+| Worker crashes after possible Provider acceptance, before outcome Event | outcome ambiguous; message redelivery | Adapter-specific recovery; Webhook retries the same `delivery_id` |
+| Worker crashes after outcome Event, before Queue ACK | duplicate message | existing terminal/retry state prevents another external call; ACK duplicate |
 | Retry publish confirmed, event not written | duplicate retry message | Worker dedup by `attempt_id` |
 | Status consumer crashes | projection lag | result redelivery and `event_id` dedup |
 | Failure Notifier exhausts retries | operator callback missing | metric/log only; no recursive alert |
@@ -920,6 +961,7 @@ RabbitMQはsingle local nodeであり、ノード喪失へのHAは実証しな�
 - Reconciler repaired event count
 - RabbitMQ ready/unacked/DLQ depth
 - Delivery attempt/success/retry/final failure/suppression by channel and reason
+- ambiguous delivery outcome and recovery action by channel
 - Retry due lag
 - Status Projection lag
 - Operator Webhook success/final failure
@@ -944,6 +986,8 @@ readinessは、役割ごとに必要な依存先へ接続でき、consumerが処
 - HTTP timeout、429、5xxが決定的Clockの下で最大5回まで再試行される。
 - 非再試行4xxが直ちに`FAILED_FINAL`になる。
 - Worker/Scheduler/Dispatcherの各write-before-ack境界でプロセスを落としても回復する。
+- Provider成功応答後・`DeliverySucceeded`追記前にWorkerを落としても、同じ`delivery_id`の再送がLocal Receiverの副作用を増やさない。
+- `DeliverySucceeded`追記後・Queue ACK前にWorkerを落とした場合、再配送されたmessageを外部HTTP callなしでACKする。
 - CDC経路を停止してもReconcilerが未配送Eventを回収する。
 - Template/Contact更新後の再試行がPrepared Payloadを変えない。
 - 再試行待ち中のopt-outまたはContact失効が`SUPPRESSED`になる。
@@ -988,4 +1032,4 @@ readinessは、役割ごとに必要な依存先へ接続でき、consumerが処
 - batch send、REST gateway、result streaming、公式SDK。
 - 本番用Payload暗号化、key rotation、詳細なdata retention policy。
 - production deployment profile、HA構成、capacity benchmark。
-- Receiverが冪等性を提供しないチャネルでのprovider別保証レベル。
+- ReceiverまたはProviderが冪等性も結果照会も提供しないチャネルで、配送優先と重複回避のどちらを選ぶかというprovider別保証レベル。
