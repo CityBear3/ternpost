@@ -1024,6 +1024,7 @@ readinessは、役割ごとに必要な依存先へ接続でき、consumerが処
 
 ### Explicitly deferred
 
+- Event Store、Change Feed、checkpoint、Reconciler走査のストレージ非依存化と、Cloud Spanner、Cloud Bigtable、AlloyDB／Cloud SQL for PostgreSQL Adapterの追加は将来検討とする。プロトタイプの実装対象は既存のScyllaDB Adapterのみとし、候補列挙は採用決定を意味しない。
 - Push、Email、SMS、SlackのProvider Adapterと各provider receipt。
 - RabbitMQ以外のQueue Adapterと、managed broker固有のlease/visibility semantics。
 - マルチテナント分離、利用者RBAC、JWT/mTLS Adapter。
