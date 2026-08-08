@@ -776,7 +776,7 @@ Notification全体とチャネルごとのDelivery stateを返す。Projection�
 
 #### Guidance
 
-削除後の新規通知は拒否する。既に`DeliveryPrepared`となった非終端Deliveryは、試行直前の失効確認により`SUPPRESSED`へ遷移する。
+削除後の新規通知は拒否する。`DeliveryPrepared`イベントが記録済みの非終端Deliveryは、試行直前の失効確認により`SUPPRESSED`へ遷移する。
 
 **Possible errors** — see Errors for details
 

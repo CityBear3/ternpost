@@ -776,7 +776,7 @@ Do not return PII for a deleted Recipient. Treat an external reference created b
 
 #### Guidance
 
-Reject new notifications after deletion. A non-terminal Delivery already in `DeliveryPrepared` transitions to `SUPPRESSED` when the revocation check runs immediately before an attempt.
+Reject new notifications after deletion. A non-terminal Delivery for which the `DeliveryPrepared` event has already been recorded transitions to `SUPPRESSED` when the revocation check runs immediately before an attempt.
 
 **Possible errors** — see Errors for details
 
