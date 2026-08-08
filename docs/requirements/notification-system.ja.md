@@ -1,5 +1,7 @@
-# 通知システム要件（振る舞い仕様）
+# Ternpost 通知システム要件（振る舞い仕様）
 
+> 本書は [canonical English specification](./notification-system.md) の日本語による reference translation である。両文書に矛盾がある場合は英語版を正本とする。
+>
 > 本書は「何をしたいか / どう振る舞うべきか」を**実装非依存**で定める。技術選定・アーキテクチャは扱わない（それらは Design Doc へ）。
 
 ## ① 背景・動機
