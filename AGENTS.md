@@ -86,7 +86,7 @@ cargo test --workspace
   that dependency crates contain no `unsafe` code.
 - If first-party code needs `unsafe`, do not proceed with a local allow. Obtain
   renewed approval as a design decision, then define the smallest boundary, its
-  `SAFETY` invariants, dedicated tests, and Miri or focused review as needed.
+  `SAFETY` invariants, dedicated tests, and Miri and focused review as needed.
 - In workspace Clippy configuration, deny `clippy::unwrap_used` and
   `clippy::expect_used`, and allow them only for test code through
   `clippy.toml`. An exceptional production use requires
