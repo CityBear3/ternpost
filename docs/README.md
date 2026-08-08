@@ -1,10 +1,17 @@
-# Documentation
+# Ternpost Documentation
 
-通知基盤の要件とDesign Docを、文書種別と言語ごとに管理する。
+English documents are canonical for Ternpost. The Japanese documents are
+reference translations; if a translation conflicts with its canonical English
+document, the English document controls.
 
-| Document | 日本語 | English | Status |
+| Document | Canonical English | Japanese reference translation | Status |
 |---|---|---|---|
-| Notification system requirements | [notification-system.ja.md](./requirements/notification-system.ja.md) | Not yet available | Current |
-| Local prototype Design Doc | [local-prototype.ja.md](./design-doc/local-prototype.ja.md) | Not yet available | Draft — owner review required |
+| Notification system requirements | [Behavioral specification](./requirements/notification-system.md) | [Japanese reference](./requirements/notification-system.ja.md) | Current behavioral specification |
+| Local prototype Design Doc | [Local prototype](./design-doc/local-prototype.md) | [Japanese reference](./design-doc/local-prototype.ja.md) | Approved for prototype implementation |
 
-英語版が追加されるまでは日本語版を正本とする。英語版は同じbasenameに`.en.md`を付け、対応するディレクトリへ配置する。
+The requirements define implementation-independent behavior. The Design Doc
+contains the approved decisions for the local prototype. No runnable
+implementation or Cargo workspace exists yet.
+
+Publication work is tracked in the
+[Ternpost documentation and repository publication plan](./plans/2026-08-08-ternpost-publication.md).

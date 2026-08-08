@@ -1,35 +1,68 @@
-# リポジトリ開発ガイド
+# Repository Development Guide
 
-## 適用範囲と正本
+## Scope and Sources of Truth
 
-このリポジトリは、自己ホスト型通知基盤のローカルプロトタイプを実装する。要件の正本は `docs/requirements/notification-system.ja.md`、設計の正本は `docs/design-doc/local-prototype.ja.md` である。このガイドは設計を再定義しない。実装前に両文書を確認し、未承認のアーキテクチャ、公開API、schema、状態遷移を追加しない。
+This repository implements a local prototype of a self-hosted notification
+platform. The canonical requirements are
+`docs/requirements/notification-system.md`, and the canonical design is
+`docs/design-doc/local-prototype.md`. Their `.ja.md` counterparts are Japanese
+reference translations; if a translation conflicts with its English canonical
+document, the English document controls. This guide does not redefine the
+design. Review both canonical documents before implementation, and do not add
+unapproved architecture, public APIs, schemas, or state transitions.
 
-## Workspace、crate、process
+## Workspace, Crates, and Processes
 
-- virtual Cargo workspaceとし、first-party crateはすべて `crates/` 直下へ置く。名前には `notify-` prefixを付け、各packageを `publish = false` とする。
-- crateは `notify-core`、`notify-ports`、`notify-application`、`notify-proto`、`notify-api-grpc`、`notify-adapter-scylla`、`notify-adapter-rabbitmq`、`notify-adapter-postgres`、`notify-adapter-redis`、`notify-adapter-webhook`、`notify-runtime` のみに分ける。
-- 実行可能ファイルは `notify-runtime` の一つだけとし、起動modeごとに別processとして実行する。Adapter crateはlibrary境界であり、Adapterごとの別processや別binaryを作らない。
-- 外部技術ごとにAdapter crateを分ける。同じ技術が複数Portを実装する場合は同じcrateに置く。例えばScyllaDBの `EventStore`、`PayloadStore`、`RetrySchedule` は `notify-adapter-scylla`、Webhookの `ChannelDelivery` と `ResultSink` は `notify-adapter-webhook` に置く。
-- system clock、pass-through cipher、static API-key認証などの小さなlocal implementationは、独立Adapter crateが必要になるまで `notify-runtime` のprivate moduleに置く。
+- Use a virtual Cargo workspace, and place every first-party crate directly
+  under `crates/`. Prefix crate names with `ternpost-`, and set every package to
+  `publish = false`.
+- Split the workspace only into `ternpost-core`, `ternpost-ports`,
+  `ternpost-application`, `ternpost-proto`, `ternpost-api-grpc`,
+  `ternpost-adapter-scylla`, `ternpost-adapter-rabbitmq`,
+  `ternpost-adapter-postgres`, `ternpost-adapter-redis`,
+  `ternpost-adapter-webhook`, and `ternpost-runtime`.
+- Provide exactly one executable, in `ternpost-runtime`, and run each startup
+  mode as a separate process. Adapter crates are library boundaries; do not
+  create a separate process or binary for each Adapter.
+- Separate Adapter crates by external technology. If one technology implements
+  multiple Ports, keep those implementations in the same crate. For example,
+  ScyllaDB implementations of `EventStore`, `PayloadStore`, and `RetrySchedule`
+  belong in `ternpost-adapter-scylla`; Webhook implementations of
+  `ChannelDelivery` and `ResultSink` belong in `ternpost-adapter-webhook`.
+- Keep small local implementations, such as the system clock, pass-through
+  cipher, and static API-key authentication, in private modules of
+  `ternpost-runtime` until they justify independent Adapter crates.
 
-## 依存方向と公開範囲
+## Dependency Direction and Public Surface
 
-- `notify-core` は純粋な型、不変条件、状態遷移、domain eventとそれらの具体的errorだけを所有し、他のfirst-party crateへ依存しない。
-- `notify-ports` は `notify-core` に依存し、operation固有のPort contractとerrorを定義する。
-- `notify-application` は `notify-core` と `notify-ports` に依存し、Use Caseを実装する。
-- `notify-proto` はwire schemaとcode generationを所有する。
-- `notify-api-grpc` は `notify-proto` と `notify-application` を接続する。
-- `notify-adapter-*` は `notify-core` と `notify-ports` に依存し、vendor SDK、protocol、errorをcrate内へ隔離する。
-- `notify-runtime` だけをcomposition rootとし、起動modeに必要なcrateを結合する。
-- 新しいAdapterでもPortや他のfirst-party crateへの逆依存、依存cycleを作らない。汎用的な `common`、`shared`、`prelude` crateも作らない。
-- public APIはcrate間contractに必要な最小限とし、moduleと実装詳細は原則privateにする。
+- `ternpost-core` owns only pure types, invariants, state transitions, domain
+  events, and their concrete errors. It does not depend on any other
+  first-party crate.
+- `ternpost-ports` depends on `ternpost-core` and defines operation-specific
+  Port contracts and errors.
+- `ternpost-application` depends on `ternpost-core` and `ternpost-ports` and
+  implements Use Cases.
+- `ternpost-proto` owns wire schemas and code generation.
+- `ternpost-api-grpc` connects `ternpost-proto` to `ternpost-application`.
+- `ternpost-adapter-*` crates depend on `ternpost-core` and `ternpost-ports` and
+  isolate vendor SDKs, protocols, and errors within each Adapter crate.
+- Only `ternpost-runtime` is the composition root; it assembles the crates
+  required by each startup mode.
+- New Adapters must not introduce reverse dependencies into Ports or other
+  first-party crates, or create dependency cycles. Do not create generic
+  `common`, `shared`, or `prelude` crates.
+- Keep public APIs to the minimum required for inter-crate contracts. Modules
+  and implementation details are private by default.
 
-## Rust toolchainと標準gate
+## Rust Toolchain and Standard Gates
 
-- `rust-toolchain.toml` で stable `1.97.1` をexact指定し、profileは `minimal`、componentは `rustfmt` と `clippy` とする。nightlyを使わない。
-- editionは2024、virtual workspaceのresolverは `3`、`rust-version` は `1.97.1` とする。
-- dependency versionはworkspace rootへ集約し、`Cargo.lock` をcommitする。標準rustfmtを使い、Clippyのpedantic lint groupは一括適用しない。
-- 実装後の標準gateは次のすべてである。
+- Pin stable Rust `1.97.1` exactly in `rust-toolchain.toml`, with the `minimal`
+  profile and the `rustfmt` and `clippy` components. Do not use nightly Rust.
+- Use edition 2024, resolver `3` for the virtual workspace, and
+  `rust-version = "1.97.1"`.
+- Centralize dependency versions in the workspace root and commit `Cargo.lock`.
+  Use standard rustfmt, and do not enable the entire Clippy pedantic lint group.
+- After implementation, all of the following are standard gates:
 
 ```sh
 cargo fmt --all -- --check
@@ -37,39 +70,88 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
-## `unsafe`とpanicの扱い
+## Project and Dependency Licenses
 
-- 全first-party crateで `unsafe_code = "forbid"` とする。依存crate内部に `unsafe` がないことまでは保証対象にしない。
-- first-partyで `unsafe` が必要になった場合、局所的なallowで進めない。設計判断として再承認を得て、最小の境界、`SAFETY`不変条件、専用test、必要に応じたMiriと重点reviewを定める。
-- workspaceのClippy設定では `clippy::unwrap_used` と `clippy::expect_used` をdenyし、`clippy.toml` でtest codeだけをallowする。productionで例外的に使う場合は `#[allow(..., reason = "...")]` に不変条件の根拠を書く。
-- `panic!`、`unreachable!`、index accessを一括denyはしない。ただし外部入力、I/O、設定、並行処理など回復可能な失敗をpanicへ変換しない。到達可能なproduction pathに `todo!` や `unimplemented!` を残さない。
+- The project is dual-licensed under `MIT OR Apache-2.0`.
+- Prefer dependencies under permissive licenses by default.
+- GPL or AGPL dependencies require an explicit design and licensing decision.
+- Evaluate LGPL, MPL, and EPL dependencies case by case before adoption.
+- Evaluate external services separately from software dependency licenses.
+- Defer a `cargo-deny` license allowlist until dependencies exist; do not add an
+  empty policy before the Cargo workspace is implemented.
 
-## Error設計
+## `unsafe` and Panics
 
-- first-party codeでは `anyhow`、`eyre`、安易な `Box<dyn Error>` catch-allを使わない。fallible functionまたはtrait methodの境界ごとに具体的error typeを定義し、crate全体の汎用 `Result` aliasを作らない。`thiserror` はderiveの補助に使ってよい。
-- Core errorからUse Case errorへの変換はcallerが取れるactionを基準に選び、網羅的にmatchする。Domain/Core errorをまとめるcatch-all wrapperを作らない。
-- Portはoperation固有errorを所有する。vendor errorをAdapter外へ公開せず、境界でPort errorへ変換する。retry可否を文字列比較やdowncastで判定せず、型または明示的なclassificationで表す。
-- expected absence、通常のoutcome、suppressionなどはerrorにせず、`Option` や専用Outcome型などの通常値で表す。
-- vendor errorの変換地点では、秘密情報を除いたstructured diagnosticsを残す。少なくともoperation、adapter、safe resource ID、trace ID、vendor code、retry classificationを記録する。
+- Set `unsafe_code = "forbid"` for every first-party crate. This does not claim
+  that dependency crates contain no `unsafe` code.
+- If first-party code needs `unsafe`, do not proceed with a local allow. Obtain
+  renewed approval as a design decision, then define the smallest boundary, its
+  `SAFETY` invariants, dedicated tests, and Miri or focused review as needed.
+- In workspace Clippy configuration, deny `clippy::unwrap_used` and
+  `clippy::expect_used`, and allow them only for test code through
+  `clippy.toml`. An exceptional production use requires
+  `#[allow(..., reason = "...")]` whose reason states the supporting invariant.
+- Do not blanket-deny `panic!`, `unreachable!`, or indexing. However, do not turn
+  recoverable failures involving external input, I/O, configuration, or
+  concurrency into panics. Do not leave `todo!` or `unimplemented!` on any
+  reachable production path.
 
-## Async PortとUse Case
+## Error Design
 
-- async Portには `async-trait` を使わず、native RPITIT（return-position `impl Trait` in trait）を使う。戻り値のFutureは `Send`、Port traitは `Send + Sync` とする。
-- Use Caseは必要なPortだけをgeneric parameterとして受け取る。全Portを束ねる巨大なgeneric containerを作らない。
-- runtimeで実装選択が必要ならenum adapterを使う。dynamic pluginなど具体的な要件が生じた場合に限り、composition boundaryでのtype erasureを再検討する。
+- In first-party code, do not use `anyhow`, `eyre`, or a casual
+  `Box<dyn Error>` catch-all. Define a concrete error type at each fallible
+  function or trait-method boundary, and do not create a crate-wide generic
+  `Result` alias. `thiserror` may be used to support derives.
+- Map Core errors to Use Case errors according to the action the caller can
+  take, using exhaustive matches. Do not create a catch-all wrapper around
+  Domain or Core errors.
+- Ports own operation-specific errors. Do not expose vendor errors outside an
+  Adapter; map them to Port errors at the boundary. Represent retryability with
+  a type or explicit classification, not string comparisons or downcasts.
+- Represent expected absence, ordinary outcomes, and suppression as normal
+  values such as `Option` or a dedicated Outcome type, not as errors.
+- At vendor-error conversion points, emit structured diagnostics with secrets
+  removed. Record at least the operation, Adapter, safe resource ID, trace ID,
+  vendor code, and retry classification.
 
-## テスト
+## Async Ports and Use Cases
 
-- production behaviorの変更はTDDのred、green、refactorで進め、最初に意図どおり失敗するbehavioral testを確認する。
-- Unit testは対象code近傍の `#[cfg(test)]` に置き、pure rule、不変条件、状態遷移、error mappingに限定する。Port代替にはhandwritten fakeを使い、当初はmock frameworkを導入しない。
-- Adapter Contract testは各 `notify-adapter-*/tests/` に置き、Testcontainersを使って実製品互換の振る舞いを検証する。
-- black-box E2E testは `notify-runtime/tests/e2e/` に置き、Docker Compose構成を外部から検証する。Recovery/System testは `notify-runtime/tests/recovery/` に分離し、deterministic failpointとprocess crashを使う。test専用workspace crateは作らない。
-- bugごとに無条件でregression testを追加しない。不足していたstable contractまたはinvariantを、それを所有する最下層で一度だけ証明する。
-- 固定sleepを使わず、期限付きの `eventually` / `consistently` helperを使う。flakeを隠すtest retryを導入しない。
-- 各testは一つのbehavioral claimと、それを直接証明する明確なassertionを持つ。定数、crate一覧、lint設定など静的定義の存在だけを確認するtestを増やさない。
+- Do not use `async-trait` for async Ports. Use native RPITIT (return-position
+  `impl Trait` in traits), require returned Futures to be `Send`, and require
+  Port traits to be `Send + Sync`.
+- Parameterize each Use Case only by the Ports it needs. Do not build one giant
+  generic container for all Ports.
+- If runtime implementation selection is required, use enum Adapters.
+  Reconsider type erasure at the composition boundary only when a concrete
+  requirement such as dynamic plugins arises.
 
-## Securityとobservability
+## Testing
 
-- payload、template variables、recipient endpoint、credentialをlog、metric、errorへ出さない。API key、secret header、本文、宛先も同様に扱う。
-- 相関には設計文書で許可されたIDを使い、機密値の代替としてもhashや切り詰め値を安易に記録しない。
-- 新しい観測項目やerror contextを追加するときは、Adapter境界を越えてvendor detailやPIIが漏れないことを確認する。
+- Make production behavior changes with a red-green-refactor TDD cycle, first
+  observing that the behavioral test fails for the intended reason.
+- Keep unit tests in nearby `#[cfg(test)]` modules and limit them to pure rules,
+  invariants, state transitions, and error mappings. Use handwritten fakes for
+  Port substitutes; do not introduce a mock framework initially.
+- Put Adapter Contract tests in each `ternpost-adapter-*/tests/` directory and
+  use Testcontainers to verify behavior against a product-compatible service.
+- Put black-box E2E tests in `ternpost-runtime/tests/e2e/`, exercising the
+  Docker Compose topology externally. Keep Recovery/System tests in
+  `ternpost-runtime/tests/recovery/`, using deterministic failpoints and process
+  crashes. Do not create a test-only workspace crate.
+- Do not add a regression test unconditionally for every bug. Prove the missing
+  stable contract or invariant once, at the lowest layer that owns it.
+- Do not use fixed sleeps. Use deadline-bounded `eventually` or `consistently`
+  helpers, and do not add test retries that hide flakes.
+- Each test must make one behavioral claim and contain a clear assertion that
+  directly proves it. Do not add tests that merely check for the existence of
+  static definitions such as constants, crate lists, or lint settings.
+
+## Security and Observability
+
+- Do not place payloads, template variables, recipient endpoints, or credentials
+  in logs, metrics, or errors. Treat API keys, secret headers, bodies, and
+  destinations the same way.
+- Correlate using only IDs allowed by the Design Doc. Do not casually record a
+  hash or truncated form as a substitute for a sensitive value.
+- When adding observability fields or error context, verify that vendor details
+  and PII cannot cross an Adapter boundary.
