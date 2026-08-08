@@ -12,6 +12,3 @@ document, the English document controls.
 The requirements define implementation-independent behavior. The Design Doc
 contains the approved decisions for the local prototype. No runnable
 implementation or Cargo workspace exists yet.
-
-Publication work is tracked in the
-[Ternpost documentation and repository publication plan](./plans/2026-08-08-ternpost-publication.md).
