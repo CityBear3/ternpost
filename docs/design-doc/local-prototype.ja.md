@@ -1,7 +1,8 @@
-# [Design Doc] ローカル通知基盤プロトタイプ
+# [Design Doc] Ternpost ローカル通知基盤プロトタイプ
 
 > Date: 2026-07-31
-> Status: Draft — owner review required
+> Status: Approved for prototype implementation
+> Canonical: 本書は[英語の正本](./local-prototype.md)の日本語参考訳である。内容が矛盾する場合は英語版を優先する。
 > Related: [通知システム要件](../requirements/notification-system.ja.md)
 
 ## Context and scope
@@ -56,10 +57,10 @@
 
 ```mermaid
 C4Context
-    title Notify System - System Context
+    title Ternpost - System Context
 
     System_Ext(client, "Existing Systems", "client_id A / B / ...")
-    System(notify, "Notify System", "Self-hosted OSS notification service")
+    System(notify, "Ternpost", "Self-hosted OSS notification service")
     System_Ext(receiver, "Webhook Receiver", "Processes delivered notifications")
     System_Ext(operator, "Operator Webhook", "Receives final-failure notifications")
     System_Ext(providers, "Future Providers", "Future channel delivery destinations")
@@ -84,7 +85,7 @@ flowchart TB
     receiver["Local Webhook Receiver"]
     operator["Local Operator Webhook Receiver"]
 
-    subgraph notify["Notify System - Docker Compose"]
+    subgraph notify["Ternpost - Docker Compose"]
         direction TB
 
         subgraph ingress["Ingress and configuration"]
@@ -498,10 +499,10 @@ Webhook Adapterは少なくとも次のヘッダーを送る。
 
 ```text
 Idempotency-Key: <delivery_id>
-X-Notify-Notification-Id: <notification_id>
-X-Notify-Delivery-Id: <delivery_id>
-X-Notify-Attempt-Id: <attempt_id>
-X-Notify-Payload-Fingerprint: <fingerprint>
+X-Ternpost-Notification-Id: <notification_id>
+X-Ternpost-Delivery-Id: <delivery_id>
+X-Ternpost-Attempt-Id: <attempt_id>
+X-Ternpost-Payload-Fingerprint: <fingerprint>
 ```
 
 Webhook Receiverは`delivery_id`を基盤の最大再配送期間以上保持し、同じfingerprintの再送には保存済み結果を返す。同じ`delivery_id`で異なるfingerprintを受けた場合は、業務副作用を起こさずHTTP 409を返す。プロトタイプには配送期限を設けないため、Local Receiverも自動TTLを設定しない。外部のWebhook採用者にも、自身の配送期限と整合する保持期間を求める。
@@ -577,7 +578,7 @@ Reconciler自身も同じIDを再利用するため、CDC Dispatcherとの競合
 
 ### Overview
 
-公開APIは`notify.v1`パッケージのunary gRPCとする。プロトタイプは独立サービスとして提供し、Rust crateとしてのin-process APIは公開しない。互換性はProtobufの追加的変更を基本とし、使用済みfield numberとenum valueを再利用しない。未知のenum値や`ErrorInfo.reason`を受けたクライアントは、gRPC canonical codeへfallbackする。
+公開APIは`ternpost.v1`パッケージのunary gRPCとする。プロトタイプは独立サービスとして提供し、Rust crateとしてのin-process APIは公開しない。互換性はProtobufの追加的変更を基本とし、使用済みfield numberとenum valueを再利用しない。未知のenum値や`ErrorInfo.reason`を受けたクライアントは、gRPC canonical codeへfallbackする。
 
 公開Serviceは次のとおりである。
 
@@ -849,7 +850,7 @@ Template IDは採用者が決める不透明なkeyとする。Put時にはTempla
 - gRPC canonical codeを大分類に使い、`google.rpc.ErrorInfo.reason`で機械判定可能な理由を返す。
 - 実装とテストではreference enumを使用するが、wire上はUPPER_SNAKE_CASE文字列とする。
 - 一時エラーには`RetryInfo`を付与し、クライアント独自の即時ループを防ぐ。
-- `domain`は`notify-system`で固定する。
+- `domain`は`ternpost`で固定する。
 
 #### Guidance
 
@@ -885,7 +886,7 @@ google.rpc.Status {
   details: [
     ErrorInfo {
       reason: "IDEMPOTENCY_KEY_REUSED"
-      domain: "notify-system"
+      domain: "ternpost"
       metadata: {
         notification_id: "ntf_..."
         fingerprint_version: "1"
@@ -902,7 +903,7 @@ google.rpc.Status {
   details: [
     ErrorInfo {
       reason: "ETAG_MISMATCH"
-      domain: "notify-system"
+      domain: "ternpost"
       metadata: { recipient_id: "rcp_..." }
     }
   ]
